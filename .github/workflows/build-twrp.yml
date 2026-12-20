@@ -1,4 +1,4 @@
-ame: Build T40 TWRP
+name: Build T40 TWRP
 
 on:
   workflow_dispatch:
