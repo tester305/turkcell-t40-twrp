@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: TWRP minimal-manifest branch
+        description: TWRP manifest branch
         type: choice
-        default: twrp-4.4
+        default: twrp-5.1
         options:
-          - twrp-4.4
           - twrp-5.1
+          - twrp-6.0
+          - android-4.4
 
 jobs:
   build:
@@ -28,7 +29,7 @@ jobs:
           android: true
           dotnet: true
           haskell: true
-          large-packages: false
+          large-packages: true
           swap-storage: true
 
       - name: Install repo and set git identity
@@ -40,10 +41,15 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global color.ui false
 
-      - name: Sync TWRP minimal manifest
+      - name: Sync TWRP manifest
         run: |
           mkdir twrp && cd twrp
-          ~/bin/repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b "${{ inputs.branch }}"
+          if [ "${{ inputs.branch }}" = "android-4.4" ]; then
+            MANIFEST_URL="https://github.com/omnirom/android.git"
+          else
+            MANIFEST_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git"
+          fi
+          ~/bin/repo init --depth=1 -u "$MANIFEST_URL" -b "${{ inputs.branch }}"
           ~/bin/repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
 
       - name: Add the T40 device tree
@@ -52,22 +58,43 @@ jobs:
           cp -r dt twrp/device/zte/t40
           rm -rf twrp/device/zte/t40/.git twrp/device/zte/t40/.github
 
-      - name: Build recovery.img (inside Ubuntu 14.04, the host Android 4.4/5.1 expect)
+      - name: Patch C++11 nullptr in legacy TWRP recovery
+        run: |
+          find twrp/bootable/recovery -type f \( -name "*.cpp" -o -name "*.hpp" -o -name "*.h" \) \
+            -exec sed -i 's/\bnullptr\b/NULL/g' {} +
+
+      - name: Build recovery.img (inside Ubuntu 14.04)
         run: |
           cat > build.sh <<'INNER'
           set -eo pipefail
           export DEBIAN_FRONTEND=noninteractive
+
+          # Safeguard for EOL Ubuntu 14.04 archive mirrors
+          sed -i 's|archive.ubuntu.com|old-releases.ubuntu.com|g; s|security.ubuntu.com|old-releases.ubuntu.com|g' /etc/apt/sources.list || true
+
           apt-get update
           apt-get install -y git-core gnupg flex bison gperf build-essential zip curl zlib1g-dev \
             gcc-multilib g++-multilib libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev \
-            lib32z-dev ccache libgl1-mesa-dev libxml2-utils xsltproc unzip python bc openjdk-7-jdk
+            lib32z1-dev ccache libgl1-mesa-dev libxml2-utils xsltproc unzip python bc
+
+          if [ "$BRANCH" = "android-4.4" ]; then
+            apt-get install -y openjdk-6-jdk || apt-get install -y openjdk-7-jdk
+            export EXPERIMENTAL_USE_JAVA7=true
+          else
+            apt-get install -y openjdk-7-jdk
+          fi
+
           cd /twrp
           export ALLOW_MISSING_DEPENDENCIES=true LC_ALL=C
           source build/envsetup.sh
           lunch omni_t40-eng
           make -j"$(nproc)" recoveryimage 2>&1 | tee /twrp/build.log
           INNER
-          docker run --rm -v "$PWD/twrp":/twrp -v "$PWD/build.sh":/build.sh ubuntu:14.04 bash /build.sh
+          docker run --rm \
+            -e BRANCH="${{ inputs.branch }}" \
+            -v "$PWD/twrp":/twrp \
+            -v "$PWD/build.sh":/build.sh \
+            ubuntu:14.04 bash /build.sh
 
       - name: Check image fits the 16 MiB recovery partition
         if: success()
