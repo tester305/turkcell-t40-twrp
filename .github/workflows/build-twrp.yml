@@ -1,0 +1,93 @@
+ame: Build T40 TWRP
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: TWRP minimal-manifest branch
+        type: choice
+        default: twrp-4.4
+        options:
+          - twrp-4.4
+          - twrp-5.1
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+        with:
+          path: dt
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          swap-storage: true
+
+      - name: Install repo and set git identity
+        run: |
+          mkdir -p ~/bin
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod +x ~/bin/repo
+          git config --global user.name  "ci"
+          git config --global user.email "ci@example.com"
+          git config --global color.ui false
+
+      - name: Sync TWRP minimal manifest
+        run: |
+          mkdir twrp && cd twrp
+          ~/bin/repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b "${{ inputs.branch }}"
+          ~/bin/repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
+
+      - name: Add the T40 device tree
+        run: |
+          mkdir -p twrp/device/zte
+          cp -r dt twrp/device/zte/t40
+          rm -rf twrp/device/zte/t40/.git twrp/device/zte/t40/.github
+
+      - name: Build recovery.img (inside Ubuntu 14.04, the host Android 4.4/5.1 expect)
+        run: |
+          cat > build.sh <<'INNER'
+          set -eo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y git-core gnupg flex bison gperf build-essential zip curl zlib1g-dev \
+            gcc-multilib g++-multilib libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev \
+            lib32z-dev ccache libgl1-mesa-dev libxml2-utils xsltproc unzip python bc openjdk-7-jdk
+          cd /twrp
+          export ALLOW_MISSING_DEPENDENCIES=true LC_ALL=C
+          source build/envsetup.sh
+          lunch omni_t40-eng
+          make -j"$(nproc)" recoveryimage 2>&1 | tee /twrp/build.log
+          INNER
+          docker run --rm -v "$PWD/twrp":/twrp -v "$PWD/build.sh":/build.sh ubuntu:14.04 bash /build.sh
+
+      - name: Check image fits the 16 MiB recovery partition
+        if: success()
+        run: |
+          ls -l twrp/out/target/product/t40/recovery.img
+          SZ=$(stat -c %s twrp/out/target/product/t40/recovery.img)
+          echo "recovery.img = $SZ bytes (limit 16777216)"
+          test "$SZ" -le 16777216
+
+      - name: Upload recovery.img
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: t40-twrp-${{ inputs.branch }}
+          path: twrp/out/target/product/t40/recovery.img
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.branch }}
+          path: twrp/build.log
+          if-no-files-found: ignore
