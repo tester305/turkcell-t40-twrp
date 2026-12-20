@@ -63,14 +63,20 @@ jobs:
           find twrp/bootable/recovery -type f \( -name "*.cpp" -o -name "*.hpp" -o -name "*.h" \) \
             -exec sed -i 's/\bnullptr\b/NULL/g' {} +
 
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: twrp-ccache-${{ inputs.branch }}-${{ github.run_id }}
+          restore-keys: |
+            twrp-ccache-${{ inputs.branch }}-
+
       - name: Build recovery.img (inside Ubuntu 14.04)
         run: |
+          mkdir -p ccache
           cat > build.sh <<'INNER'
           set -eo pipefail
           export DEBIAN_FRONTEND=noninteractive
-
-          # Safeguard for EOL Ubuntu 14.04 archive mirrors
-          sed -i 's|archive.ubuntu.com|old-releases.ubuntu.com|g; s|security.ubuntu.com|old-releases.ubuntu.com|g' /etc/apt/sources.list || true
 
           apt-get update
           apt-get install -y git-core gnupg flex bison gperf build-essential zip curl zlib1g-dev \
@@ -85,16 +91,29 @@ jobs:
           fi
 
           cd /twrp
+          export USE_CCACHE=1
+          export CCACHE_DIR=/ccache
+          prebuilts/misc/linux-x86/ccache/ccache -M 2G || ccache -M 2G
+
           export ALLOW_MISSING_DEPENDENCIES=true LC_ALL=C
           source build/envsetup.sh
           lunch omni_t40-eng
           make -j"$(nproc)" recoveryimage 2>&1 | tee /twrp/build.log
+          ccache -s || prebuilts/misc/linux-x86/ccache/ccache -s
           INNER
           docker run --rm \
             -e BRANCH="${{ inputs.branch }}" \
             -v "$PWD/twrp":/twrp \
+            -v "$PWD/ccache":/ccache \
             -v "$PWD/build.sh":/build.sh \
             ubuntu:14.04 bash /build.sh
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ccache
+          key: twrp-ccache-${{ inputs.branch }}-${{ github.run_id }}
 
       - name: Check image fits the 16 MiB recovery partition
         if: success()
