@@ -1,0 +1,9 @@
+# adb in recovery over the stock android_usb gadget (ZTE ids 19D2:0249 from stock init.qcom.usb.rc)
+on init
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 19D2
+    write /sys/class/android_usb/android0/idProduct 0249
+    write /sys/class/android_usb/android0/functions adb
+    write /sys/class/android_usb/android0/iManufacturer ZTE
+    write /sys/class/android_usb/android0/iProduct T40-recovery
+    write /sys/class/android_usb/android0/enable 1
